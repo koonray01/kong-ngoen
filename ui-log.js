@@ -27,12 +27,16 @@ export function createLogUI(handlers) {
     expenseForm: document.getElementById("expense-form"),
     expenseName: document.getElementById("expense-name"),
     expenseAmt: document.getElementById("expense-amt"),
+    expenseJar: document.getElementById("expense-jar"),
     expenseBody: document.getElementById("expense-table-body"),
     leftCard: document.getElementById("left-to-spend-card"),
     leftValue: document.getElementById("left-to-spend-value"),
     incomeTotal: document.getElementById("today-income-total"),
     spentTotal: document.getElementById("today-spent-total"),
     balanceTotal: document.getElementById("today-balance-total"),
+    jarNeedBalance: document.getElementById("jar-balance-need"),
+    jarFutureBalance: document.getElementById("jar-balance-future"),
+    jarFunBalance: document.getElementById("jar-balance-fun"),
   };
 
   els.dateInput?.addEventListener("change", () => {
@@ -79,6 +83,7 @@ export function createLogUI(handlers) {
       name,
       amt,
       time: nowHHMM(),
+      jar: els.expenseJar?.value || "need",
     });
 
     els.expenseForm.reset();
@@ -106,7 +111,7 @@ export function createLogUI(handlers) {
     if (!els.incomeBody) return;
 
     if (incomes.length === 0) {
-      els.incomeBody.innerHTML = '<tr><td colspan="4" class="empty-row">ยังไม่มีรายรับ</td></tr>';
+      els.incomeBody.innerHTML = '<tr><td colspan="7" class="empty-row">ยังไม่มีรายรับ</td></tr>';
       return;
     }
 
@@ -117,6 +122,9 @@ export function createLogUI(handlers) {
           <td>${escapeHtml(item.time || "-")}</td>
           <td>${escapeHtml(item.name || "-")}</td>
           <td class="cell-amt">${formatMoney(item.amt, currency)}</td>
+          <td class="cell-amt">${formatMoney(item.alloc?.need || 0, currency)}</td>
+          <td class="cell-amt">${formatMoney(item.alloc?.future || 0, currency)}</td>
+          <td class="cell-amt">${formatMoney(item.alloc?.fun || 0, currency)}</td>
           <td><button class="btn btn-danger btn-sm" data-delete-income="${escapeHtml(item.id)}">ลบ</button></td>
         </tr>`
       )
@@ -128,7 +136,7 @@ export function createLogUI(handlers) {
     if (!els.expenseBody) return;
 
     if (expenses.length === 0) {
-      els.expenseBody.innerHTML = '<tr><td colspan="4" class="empty-row">ยังไม่มีรายจ่าย</td></tr>';
+      els.expenseBody.innerHTML = '<tr><td colspan="5" class="empty-row">ยังไม่มีรายจ่าย</td></tr>';
       return;
     }
 
@@ -138,11 +146,18 @@ export function createLogUI(handlers) {
         <tr>
           <td>${escapeHtml(item.time || "-")}</td>
           <td>${escapeHtml(item.name || "-")}</td>
+          <td>${escapeHtml(item.jar || "need")}</td>
           <td class="cell-amt">${formatMoney(item.amt, currency)}</td>
           <td><button class="btn btn-danger btn-sm" data-delete-expense="${escapeHtml(item.id)}">ลบ</button></td>
         </tr>`
       )
       .join("");
+  }
+
+  function renderJarBalances(jarBalances, currency) {
+    if (els.jarNeedBalance) els.jarNeedBalance.textContent = formatMoney(jarBalances?.need || 0, currency);
+    if (els.jarFutureBalance) els.jarFutureBalance.textContent = formatMoney(jarBalances?.future || 0, currency);
+    if (els.jarFunBalance) els.jarFunBalance.textContent = formatMoney(jarBalances?.fun || 0, currency);
   }
 
   function renderSummary(day, settings) {
@@ -170,12 +185,13 @@ export function createLogUI(handlers) {
     return totals;
   }
 
-  function render({ dateKey, day, settings }) {
+  function render({ dateKey, day, settings, jarBalances }) {
     if (els.dateInput && els.dateInput.value !== dateKey) {
       els.dateInput.value = dateKey;
     }
     renderIncomes(day, settings.currency);
     renderExpenses(day, settings.currency);
+    renderJarBalances(jarBalances, settings.currency);
     return renderSummary(day, settings);
   }
 

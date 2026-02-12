@@ -6,10 +6,12 @@ const LEGACY_DAY_KEYS = ["lvl1_sum_days", "lvl1_sep_days", "lvl1_days_v1"];
 const LEGACY_SETTINGS_KEYS = ["lvl1_sum_settings", "lvl1_sep_settings", "lvl1_settings_v1"];
 
 const DATE_KEY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+const JAR_KEYS = Object.freeze(["need", "future", "fun"]);
 
 const DEFAULT_SETTINGS = Object.freeze({
   dailyCap: 0,
+  monthlyGoal: 0,
   jars: {
     need: 50,
     future: 30,
@@ -59,6 +61,73 @@ function isObject(value) {
   return value != null && typeof value === "object" && !Array.isArray(value);
 }
 
+function normalizeJarKey(value, fallback = "need") {
+  const key = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return JAR_KEYS.includes(key) ? key : fallback;
+}
+
+function normalizeJarsPercent(rawJars) {
+  const jars = {
+    need: toNumber(rawJars?.need),
+    future: toNumber(rawJars?.future),
+    fun: toNumber(rawJars?.fun),
+  };
+  const total = jars.need + jars.future + jars.fun;
+  if (!Number.isFinite(total) || total <= 0) {
+    return { need: 100, future: 0, fun: 0 };
+  }
+  return {
+    need: (jars.need / total) * 100,
+    future: (jars.future / total) * 100,
+    fun: (jars.fun / total) * 100,
+  };
+}
+
+function allocateByPercent(amount, jarsPercent) {
+  const amt = round2(toNumber(amount));
+  if (amt <= 0) {
+    return { need: 0, future: 0, fun: 0 };
+  }
+  const normalizedPercent = normalizeJarsPercent(jarsPercent);
+  const need = round2((amt * normalizedPercent.need) / 100);
+  const future = round2((amt * normalizedPercent.future) / 100);
+  const fun = round2(amt - need - future);
+  return {
+    need,
+    future,
+    fun: fun >= 0 ? fun : 0,
+  };
+}
+
+function normalizeAlloc(rawAlloc, amount, fallbackJarsPercent) {
+  const amt = round2(toNumber(amount));
+  if (amt <= 0) {
+    return { need: 0, future: 0, fun: 0 };
+  }
+
+  if (isObject(rawAlloc)) {
+    const draft = {
+      need: Math.max(0, round2(toNumber(rawAlloc.need))),
+      future: Math.max(0, round2(toNumber(rawAlloc.future))),
+      fun: Math.max(0, round2(toNumber(rawAlloc.fun))),
+    };
+    const total = round2(draft.need + draft.future + draft.fun);
+    if (total > 0) {
+      if (Math.abs(total - amt) <= 0.02) {
+        const adjustedFun = round2(amt - draft.need - draft.future);
+        return { need: draft.need, future: draft.future, fun: adjustedFun >= 0 ? adjustedFun : 0 };
+      }
+      const scale = amt / total;
+      const need = round2(draft.need * scale);
+      const future = round2(draft.future * scale);
+      const fun = round2(amt - need - future);
+      return { need, future, fun: fun >= 0 ? fun : 0 };
+    }
+  }
+
+  return allocateByPercent(amt, fallbackJarsPercent);
+}
+
 function dateKeyFromDate(date) {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
@@ -94,6 +163,8 @@ function normalizeSettings(raw) {
 
   const dailyCap = toNumber(raw.dailyCap);
   settings.dailyCap = dailyCap > 0 ? round2(dailyCap) : 0;
+  const monthlyGoal = toNumber(raw.monthlyGoal);
+  settings.monthlyGoal = monthlyGoal > 0 ? round2(monthlyGoal) : 0;
 
   const jarsSource = isObject(raw.jars) ? raw.jars : raw;
   const jarNeed = toNumber(jarsSource.need);
@@ -108,12 +179,18 @@ function normalizeSettings(raw) {
   return settings;
 }
 
-function normalizeIncomeEntry(rawEntry) {
+function normalizeIncomeEntry(rawEntry, fallbackJarsPercent = DEFAULT_SETTINGS.jars) {
   if (rawEntry == null) return null;
   if (typeof rawEntry === "number") {
     const amt = round2(toNumber(rawEntry));
     if (amt <= 0) return null;
-    return { id: id("migrated-income"), time: "", name: "(migrated)", amt };
+    return {
+      id: id("migrated-income"),
+      time: "",
+      name: "(migrated)",
+      amt,
+      alloc: normalizeAlloc(null, amt, fallbackJarsPercent),
+    };
   }
 
   if (!isObject(rawEntry)) return null;
@@ -126,6 +203,7 @@ function normalizeIncomeEntry(rawEntry) {
     time: typeof rawEntry.time === "string" ? rawEntry.time : "",
     name: typeof rawEntry.name === "string" ? rawEntry.name : "",
     amt,
+    alloc: normalizeAlloc(rawEntry.alloc, amt, fallbackJarsPercent),
   };
 }
 
@@ -134,7 +212,13 @@ function normalizeExpenseEntry(rawEntry) {
   if (typeof rawEntry === "number") {
     const amt = round2(toNumber(rawEntry));
     if (amt <= 0) return null;
-    return { id: id("migrated-expense"), time: "", name: "(migrated)", amt };
+    return {
+      id: id("migrated-expense"),
+      time: "",
+      name: "(migrated)",
+      amt,
+      jar: "need",
+    };
   }
 
   if (!isObject(rawEntry)) return null;
@@ -148,10 +232,11 @@ function normalizeExpenseEntry(rawEntry) {
     time: typeof rawEntry.time === "string" ? rawEntry.time : "",
     name: nameValue,
     amt,
+    jar: normalizeJarKey(rawEntry.jar ?? rawEntry.sourceJar ?? rawEntry.fromJar, "need"),
   };
 }
 
-function collectLegacyIncome(rawDay) {
+function collectLegacyIncome(rawDay, fallbackJarsPercent) {
   const result = [];
   if (!isObject(rawDay)) return result;
 
@@ -166,7 +251,7 @@ function collectLegacyIncome(rawDay) {
   }
 
   for (const item of sources) {
-    const normalized = normalizeIncomeEntry(item);
+    const normalized = normalizeIncomeEntry(item, fallbackJarsPercent);
     if (normalized) result.push(normalized);
   }
 
@@ -194,14 +279,14 @@ function collectLegacyExpense(rawDay) {
   return result;
 }
 
-function normalizeDayRecord(rawDay) {
+function normalizeDayRecord(rawDay, fallbackJarsPercent) {
   return {
-    incomes: collectLegacyIncome(rawDay),
+    incomes: collectLegacyIncome(rawDay, fallbackJarsPercent),
     expenses: collectLegacyExpense(rawDay),
   };
 }
 
-function normalizeDays(rawDays) {
+function normalizeDays(rawDays, fallbackJarsPercent = DEFAULT_SETTINGS.jars) {
   const out = {};
   if (!rawDays) return out;
 
@@ -211,7 +296,7 @@ function normalizeDays(rawDays) {
       const keyCandidate = item.date ?? item.day ?? item.dateKey;
       if (typeof keyCandidate !== "string") continue;
       const dateKey = normalizeDateKey(keyCandidate);
-      out[dateKey] = normalizeDayRecord(item);
+      out[dateKey] = normalizeDayRecord(item, fallbackJarsPercent);
     }
     return out;
   }
@@ -220,7 +305,7 @@ function normalizeDays(rawDays) {
 
   for (const [dateKey, dayValue] of Object.entries(rawDays)) {
     if (!DATE_KEY_REGEX.test(dateKey)) continue;
-    out[dateKey] = normalizeDayRecord(dayValue);
+    out[dateKey] = normalizeDayRecord(dayValue, fallbackJarsPercent);
   }
   return out;
 }
@@ -264,6 +349,9 @@ function mergeSettings(baseSettings, incomingSettings) {
   if (incomingSettings.dailyCap > 0 && merged.dailyCap <= 0) {
     merged.dailyCap = incomingSettings.dailyCap;
   }
+  if (incomingSettings.monthlyGoal > 0 && merged.monthlyGoal <= 0) {
+    merged.monthlyGoal = incomingSettings.monthlyGoal;
+  }
 
   const currentJarTotal = round2(merged.jars.need + merged.jars.future + merged.jars.fun);
   const incomingJarTotal = round2(incomingSettings.jars.need + incomingSettings.jars.future + incomingSettings.jars.fun);
@@ -277,30 +365,79 @@ function mergeSettings(baseSettings, incomingSettings) {
   return merged;
 }
 
+function normalizeDayWithSettings(day, settings) {
+  return {
+    incomes: (day?.incomes || [])
+      .map((entry) => {
+        const amt = round2(toNumber(entry?.amt));
+        if (amt <= 0) return null;
+        return {
+          id: typeof entry?.id === "string" && entry.id.trim() ? entry.id : id("income"),
+          time: typeof entry?.time === "string" ? entry.time : "",
+          name: typeof entry?.name === "string" ? entry.name : "",
+          amt,
+          alloc: normalizeAlloc(entry?.alloc, amt, settings.jars),
+        };
+      })
+      .filter(Boolean),
+    expenses: (day?.expenses || [])
+      .map((entry) => {
+        const amt = round2(toNumber(entry?.amt));
+        if (amt <= 0) return null;
+        return {
+          id: typeof entry?.id === "string" && entry.id.trim() ? entry.id : id("expense"),
+          time: typeof entry?.time === "string" ? entry.time : "",
+          name: typeof entry?.name === "string" && entry.name.trim() ? entry.name.trim() : "(migrated)",
+          amt,
+          jar: normalizeJarKey(entry?.jar, "need"),
+        };
+      })
+      .filter(Boolean),
+  };
+}
+
+function applyDayDefaults(days, settings) {
+  const normalizedDays = {};
+  for (const [dateKey, day] of Object.entries(days || {})) {
+    if (!DATE_KEY_REGEX.test(dateKey)) continue;
+    normalizedDays[dateKey] = normalizeDayWithSettings(day, settings);
+  }
+  return normalizedDays;
+}
+
+function hasIncompleteDayData(days) {
+  for (const day of Object.values(days || {})) {
+    for (const income of day?.incomes || []) {
+      if (!isObject(income.alloc)) return true;
+      const allocTotal = round2(toNumber(income.alloc.need) + toNumber(income.alloc.future) + toNumber(income.alloc.fun));
+      if (Math.abs(allocTotal - round2(toNumber(income.amt))) > 0.02) return true;
+    }
+    for (const expense of day?.expenses || []) {
+      if (!JAR_KEYS.includes(normalizeJarKey(expense.jar, ""))) return true;
+    }
+  }
+  return false;
+}
+
 function loadFromNewKeys() {
   const rawSettings = localStorage.getItem(SETTINGS_KEY);
   const rawDays = localStorage.getItem(DAYS_KEY);
   const rawMeta = localStorage.getItem(META_KEY);
+  const parsedMeta = safeParse(rawMeta, null);
+  const settings = normalizeSettings(safeParse(rawSettings, null));
 
   return {
     hasNewKeys: rawSettings != null || rawDays != null || rawMeta != null,
-    settings: normalizeSettings(safeParse(rawSettings, null)),
-    days: normalizeDays(safeParse(rawDays, null)),
-    meta: normalizeMeta(safeParse(rawMeta, null)),
+    needsMetaUpgrade: !isObject(parsedMeta) || parsedMeta.schemaVersion !== SCHEMA_VERSION,
+    settings,
+    days: normalizeDays(safeParse(rawDays, null), settings.jars),
+    meta: normalizeMeta(parsedMeta),
   };
 }
 
 function loadFromLegacyKeys() {
   let found = false;
-  let mergedDays = {};
   let mergedSettingsPartial = {};
-
-  for (const key of LEGACY_DAY_KEYS) {
-    const raw = safeParse(localStorage.getItem(key), null);
-    if (raw == null) continue;
-    found = true;
-    mergedDays = mergeDays(mergedDays, normalizeDays(raw));
-  }
 
   for (const key of LEGACY_SETTINGS_KEYS) {
     const raw = safeParse(localStorage.getItem(key), null);
@@ -316,10 +453,22 @@ function loadFromLegacyKeys() {
     };
   }
 
+  const settingsForDays = normalizeSettings(mergedSettingsPartial);
+  let mergedDays = {};
+
+  for (const key of LEGACY_DAY_KEYS) {
+    const raw = safeParse(localStorage.getItem(key), null);
+    if (raw == null) continue;
+    found = true;
+    mergedDays = mergeDays(mergedDays, normalizeDays(raw, settingsForDays.jars || DEFAULT_SETTINGS.jars));
+  }
+
+  const settings = found ? normalizeSettings(mergedSettingsPartial) : null;
+
   return {
     found,
-    settings: found ? normalizeSettings(mergedSettingsPartial) : null,
-    days: found ? normalizeDays(mergedDays) : null,
+    settings,
+    days: found ? normalizeDays(mergedDays, settings?.jars || DEFAULT_SETTINGS.jars) : null,
   };
 }
 
@@ -356,7 +505,7 @@ function ensureState() {
     meta: fromNew.meta,
   };
 
-  let shouldPersist = !fromNew.hasNewKeys;
+  let shouldPersist = !fromNew.hasNewKeys || fromNew.needsMetaUpgrade;
 
   if (fromLegacy.found) {
     merged.days = mergeDays(merged.days, fromLegacy.days || {});
@@ -367,11 +516,16 @@ function ensureState() {
     shouldPersist = true;
   }
 
+  const normalizedSettings = normalizeSettings(merged.settings);
+  const normalizedDays = applyDayDefaults(normalizeDays(merged.days, normalizedSettings.jars), normalizedSettings);
   stateCache = {
-    settings: normalizeSettings(merged.settings),
-    days: normalizeDays(merged.days),
+    settings: normalizedSettings,
+    days: normalizedDays,
     meta: normalizeMeta(merged.meta),
   };
+  if (hasIncompleteDayData(merged.days)) {
+    shouldPersist = true;
+  }
 
   if (shouldPersist) {
     persist(stateCache);
@@ -409,9 +563,10 @@ function normalizeImportPayload(payload) {
     };
   }
 
+  const settings = normalizeSettings(rawSettings);
   return {
-    settings: normalizeSettings(rawSettings),
-    days: normalizeDays(rawDays),
+    settings,
+    days: applyDayDefaults(normalizeDays(rawDays, settings.jars), settings),
     meta: normalizeMeta(rawMeta),
   };
 }
@@ -466,7 +621,8 @@ export function addIncome(dateKey, input) {
     time: input?.time ?? "",
     name: input?.name ?? "",
     amt: input?.amt,
-  });
+    alloc: input?.alloc,
+  }, stateCache.settings.jars);
   if (!normalized) {
     return null;
   }
@@ -499,6 +655,7 @@ export function addExpense(dateKey, input) {
     time: input?.time ?? "",
     name: input?.name ?? "",
     amt: input?.amt,
+    jar: input?.jar,
   });
   if (!normalized) {
     return null;

@@ -8,6 +8,7 @@ export function createPlanUI(handlers) {
   const els = {
     form: document.getElementById("plan-form"),
     dailyCap: document.getElementById("daily-cap"),
+    monthlyGoal: document.getElementById("monthly-goal"),
     jarNeed: document.getElementById("jar-need"),
     jarFuture: document.getElementById("jar-future"),
     jarFun: document.getElementById("jar-fun"),
@@ -22,12 +23,17 @@ export function createPlanUI(handlers) {
     event.preventDefault();
 
     const dailyCap = Number(els.dailyCap.value);
+    const monthlyGoal = Number(els.monthlyGoal.value);
     const need = Number(els.jarNeed.value);
     const future = Number(els.jarFuture.value);
     const fun = Number(els.jarFun.value);
 
     if (!Number.isFinite(dailyCap) || dailyCap < 0) {
       alert("dailyCap ต้องเป็นเลข 0 หรือมากกว่า");
+      return;
+    }
+    if (!Number.isFinite(monthlyGoal) || monthlyGoal < 0) {
+      alert("monthlyGoal ต้องเป็นเลข 0 หรือมากกว่า");
       return;
     }
     if (![need, future, fun].every((value) => Number.isFinite(value) && value >= 0)) {
@@ -43,6 +49,7 @@ export function createPlanUI(handlers) {
 
     handlers.onSavePlan({
       dailyCap: round2(dailyCap),
+      monthlyGoal: round2(monthlyGoal),
       jars: {
         need: round2(need),
         future: round2(future),
@@ -74,6 +81,7 @@ export function createPlanUI(handlers) {
 
   function render({ settings, incomeTotalToday }) {
     if (els.dailyCap) els.dailyCap.value = settings.dailyCap;
+    if (els.monthlyGoal) els.monthlyGoal.value = settings.monthlyGoal;
     if (els.jarNeed) els.jarNeed.value = settings.jars.need;
     if (els.jarFuture) els.jarFuture.value = settings.jars.future;
     if (els.jarFun) els.jarFun.value = settings.jars.fun;
